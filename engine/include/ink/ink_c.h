@@ -160,6 +160,17 @@ void ink_builder_set_width(InkBuilder* b, float width);
 void ink_builder_set_opacity(InkBuilder* b, float opacity);
 void ink_builder_set_stabilizer(InkBuilder* b, InkStabilizerMode mode, float amount);
 void ink_builder_set_pressure_curve(InkBuilder* b, float c1x, float c1y, float c2x, float c2y);
+/* 필압 (pressure) settings. Like the other brush options these are reset by
+ * ink_builder_set_brush, so set them after it.
+ *  - width range: stroke width at the lightest touch / the hardest press, as
+ *    multiples of the brush width (min 0.02..1, max >= min, at most 4).
+ *    min == max gives a constant-width line.
+ *  - sensitivity: 0..1, 0.5 = neutral. Higher reaches the thick end with a
+ *    lighter hand; lower needs a firmer press. Stylus pressure only. */
+void ink_builder_set_pressure_width(InkBuilder* b, float min_scale, float max_scale);
+void ink_builder_set_pressure_sensitivity(InkBuilder* b, float sensitivity);
+/* The built-in width range of a brush kind (what set_brush selects). */
+void ink_brush_default_pressure_width(InkBrushKind kind, float* min_scale, float* max_scale);
 void ink_builder_set_snap_on_hold(InkBuilder* b, bool enabled);
 void ink_builder_set_builtin_prediction(InkBuilder* b, bool enabled);
 /* Zoom: view points per page unit. */

@@ -1,6 +1,7 @@
 #include "ink/stroke_builder.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "ink/spline.h"
 
@@ -193,7 +194,12 @@ void StrokeBuilder::appendControl(Vec2 pos, double time, uint32_t inputIndex) {
 }
 
 float StrokeBuilder::pressureFor(const InputPoint& in, float speed) const {
-  if (in.source == InputSource::Pencil && in.hasPressure()) return clamp01(in.pressure);
+  if (in.source == InputSource::Pencil && in.hasPressure()) {
+    float p = clamp01(in.pressure);
+    float s = clamp01(brush_.dynamics.pressureSensitivity);
+    if (std::fabs(s - 0.5f) < 1e-4f) return p;
+    return clamp01(std::pow(p, std::pow(3.0f, 1.0f - 2.0f * s)));
+  }
   // No pressure sensor: emulate a pen that is pressed a bit harder when moving
   // slowly — keeps finger / mouse strokes from looking mechanical.
   const BrushDynamics& dyn = brush_.dynamics;

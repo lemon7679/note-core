@@ -132,7 +132,7 @@ final class InkCanvasView: UIView {
 - 지우개 모드에서는 builder 대신 `ink_editor_erase_begin / _move / _end`를 호출합니다
   (`kind_mask`에 `1 << INK_BRUSH_HIGHLIGHTER`를 주면 "형광펜만 지우기").
 - 펜 변경: `ink_builder_set_brush(builder, INK_BRUSH_PENCIL, color, width)` 후
-  `set_opacity`, `set_stabilizer`, `set_pressure_curve` 등으로 사용자 설정을 덧입힙니다.
+  `set_opacity`, `set_stabilizer`, `set_pressure_width`, `set_pressure_sensitivity` 등으로 사용자 설정을 덧입힙니다.
 - ProMotion 기기에서는 `CADisplayLink.preferredFrameRateRange`를 120 Hz로 설정하세요.
 
 ### 도형 그리기와 글씨 보정 연결

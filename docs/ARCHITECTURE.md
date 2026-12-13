@@ -211,6 +211,7 @@ OpenGL ES 3.0으로 CPU 래스터라이저와 **같은 수식**을 계산합니�
 | `pressureCurve` | 필압 반응 곡선 (베지어 제어점 2개) |
 | `pressureWidthMin/Max` | 필압 0/1일 때 굵기 배율 |
 | `pressureOpacityMin/Max` | 필압 0/1일 때 불투명도 (연필) |
+| `pressureSensitivity` | 필압 민감도 0–1 (0.5 = 그대로). 스타일러스 필압에 p^γ, γ = 3^(1 − 2s)를 곡선 앞에서 적용 |
 | `velocityThinning`, `velocityReference` | 빠를수록 가늘어지는 정도 / 기준 속도(뷰 pt/s) |
 | `taper.startLength/endLength` | 테이퍼 길이(굵기의 배수), `velocityScaledEnd`로 들어올리는 속도 반영 |
 | `tilt.*` | 연필 눕힘 음영 시작/최대 각도, 굵기·불투명도 배율 |

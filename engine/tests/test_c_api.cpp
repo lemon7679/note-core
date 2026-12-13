@@ -120,6 +120,84 @@ TEST(c_api_full_flow) {
   ink_editor_destroy(e);
 }
 
+namespace {
+// Median capsule radius of a straight fountain-pen line drawn at one pressure.
+float lineRadius(float pressure, float minScale, float maxScale, float sensitivity, uint32_t source = INK_SOURCE_PENCIL) {
+  InkEditor* e = ink_editor_create(400, 200);
+  InkBuilder* b = ink_builder_create(INK_BRUSH_FOUNTAIN_PEN);
+  ink_builder_set_brush(b, INK_BRUSH_FOUNTAIN_PEN, InkColor{0, 0, 0, 1}, 2.0f);
+  ink_builder_set_snap_on_hold(b, false);
+  if (minScale > 0.0f) ink_builder_set_pressure_width(b, minScale, maxScale);
+  if (sensitivity >= 0.0f) ink_builder_set_pressure_sensitivity(b, sensitivity);
+  InkInputPoint first = pt(20, 100, 0.0, 1);
+  first.pressure = pressure;
+  first.source = source;
+  ink_builder_begin(b, &first);
+  std::vector<InkInputPoint> pts;
+  for (int i = 1; i <= 240; ++i) {
+    InkInputPoint p = pt(20.0f + i * 1.4f, 100.0f, i / 240.0, i + 1);
+    p.pressure = pressure;
+    p.source = source;
+    pts.push_back(p);
+  }
+  ink_builder_add_points(b, pts.data(), pts.size());
+  ink_builder_end(b);
+  float r = 0.0f;
+  if (ink_editor_commit(e, b) != 0) {
+    InkStrokeId id;
+    InkGeometryView g;
+    if (ink_editor_query(e, InkRect{0, 0, 400, 200}, &id, 1) == 1 &&
+        ink_editor_stroke_geometry(e, id, 2.0f, &g, nullptr) && g.capsule_count > 0) {
+      std::vector<float> rs;
+      for (size_t i = 0; i < g.capsule_count; ++i) rs.push_back(g.capsules[i].r0);
+      std::sort(rs.begin(), rs.end());
+      r = rs[rs.size() / 2];
+    }
+  }
+  ink_builder_destroy(b);
+  ink_editor_destroy(e);
+  return r;
+}
+}  // namespace
+
+TEST(c_api_pressure_width_and_sensitivity) {
+  float dmin = 0, dmax = 0;
+  ink_brush_default_pressure_width(INK_BRUSH_FOUNTAIN_PEN, &dmin, &dmax);
+  CHECK_NEAR(dmin, 0.35f, 1e-6);
+  CHECK_NEAR(dmax, 1.60f, 1e-6);
+  ink_brush_default_pressure_width(INK_BRUSH_HIGHLIGHTER, &dmin, &dmax);
+  CHECK_NEAR(dmin, 1.0f, 1e-6);
+  CHECK_NEAR(dmax, 1.0f, 1e-6);
+  ink_brush_default_pressure_width(INK_BRUSH_BALLPOINT, nullptr, nullptr);
+
+  // Explicit defaults change nothing.
+  float base = lineRadius(0.3f, -1, -1, -1);
+  REQUIRE(base > 0.0f);
+  CHECK_NEAR(lineRadius(0.3f, 0.35f, 1.60f, 0.5f), base, 1e-5);
+
+  // The range is hit at the ends: lightest touch = min, hardest press = max.
+  float light = lineRadius(0.0f, 0.5f, 2.0f, 0.5f);
+  float hard = lineRadius(1.0f, 0.5f, 2.0f, 0.5f);
+  CHECK(hard > light * 3.0f);
+  // Min == max: constant width whatever the pressure.
+  CHECK_NEAR(lineRadius(0.05f, 1.0f, 1.0f, 0.5f), lineRadius(0.95f, 1.0f, 1.0f, 0.5f), 1e-4);
+  // Out-of-range values are clamped (max is raised to min).
+  CHECK_NEAR(lineRadius(0.9f, 1.0f, 0.2f, 0.5f), lineRadius(0.1f, 1.0f, 1.0f, 0.5f), 1e-4);
+
+  // Sensitivity: the same hand pressure gives a thicker line when higher.
+  float low = lineRadius(0.3f, -1, -1, 0.0f);
+  float high = lineRadius(0.3f, -1, -1, 1.0f);
+  CHECK(low < base * 0.9f);
+  CHECK(high > base * 1.1f);
+  // ... but the ends of the range do not move.
+  CHECK_NEAR(lineRadius(1.0f, -1, -1, 0.0f), lineRadius(1.0f, -1, -1, 1.0f), 1e-4);
+  // Finger strokes (simulated pressure) ignore it.
+  CHECK_NEAR(lineRadius(-1.0f, -1, -1, 0.0f, INK_SOURCE_TOUCH), lineRadius(-1.0f, -1, -1, 1.0f, INK_SOURCE_TOUCH), 1e-5);
+
+  ink_builder_set_pressure_width(nullptr, 1, 1);
+  ink_builder_set_pressure_sensitivity(nullptr, 1);
+}
+
 TEST(c_api_null_safety) {
   ink_builder_begin(nullptr, nullptr);
   ink_builder_end(nullptr);

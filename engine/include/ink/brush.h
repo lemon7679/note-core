@@ -115,6 +115,11 @@ struct BrushDynamics {
   PressureCurve pressureCurve = PressureCurve::soft();
   float pressureWidthMin = 1.0f, pressureWidthMax = 1.0f;      ///< Width multiplier at p=0 / p=1.
   float pressureOpacityMin = 1.0f, pressureOpacityMax = 1.0f;  ///< Opacity at p=0 / p=1.
+  /// User-facing 필압 민감도, 0..1. 0.5 leaves the stylus pressure as it is; higher
+  /// values reach the thick end with a lighter hand, lower values need a firmer
+  /// press. Applied to real stylus pressure before `pressureCurve` as p^gamma with
+  /// gamma = 3^(1 - 2·sensitivity); simulated (finger / mouse) pressure is untouched.
+  float pressureSensitivity = 0.5f;
   /// Pressure used when the device has none (finger/mouse). Speed modulates it
   /// by `simulatedPressureSpeedEffect` so finger strokes still look alive.
   float simulatedPressure = 0.55f;

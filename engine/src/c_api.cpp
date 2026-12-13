@@ -1,5 +1,7 @@
 #include "ink/ink_c.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <cstddef>
@@ -147,7 +149,7 @@ void applyBrush(InkBuilder* b) { b->builder.setBrush(b->brush); }
 
 extern "C" {
 
-const char* ink_version(void) { return "0.2.1"; }
+const char* ink_version(void) { return "0.3.0"; }
 
 void ink_free(void* p) { std::free(p); }
 
@@ -209,6 +211,29 @@ void ink_builder_set_pressure_curve(InkBuilder* b, float c1x, float c1y, float c
   if (!b) return;
   b->brush.dynamics.pressureCurve = PressureCurve(Vec2{c1x, c1y}, Vec2{c2x, c2y});
   applyBrush(b);
+}
+
+void ink_builder_set_pressure_width(InkBuilder* b, float minScale, float maxScale) {
+  if (!b) return;
+  if (!(minScale == minScale) || !(maxScale == maxScale)) return;  // NaN
+  minScale = std::min(std::max(minScale, 0.02f), 1.0f);
+  maxScale = std::min(std::max(maxScale, minScale), 4.0f);
+  b->brush.dynamics.pressureWidthMin = minScale;
+  b->brush.dynamics.pressureWidthMax = maxScale;
+  applyBrush(b);
+}
+
+void ink_builder_set_pressure_sensitivity(InkBuilder* b, float sensitivity) {
+  if (!b) return;
+  if (!(sensitivity == sensitivity)) return;  // NaN
+  b->brush.dynamics.pressureSensitivity = clamp01(sensitivity);
+  applyBrush(b);
+}
+
+void ink_brush_default_pressure_width(InkBrushKind kind, float* minScale, float* maxScale) {
+  Brush brush = presets::forKind(kindFromC(kind));
+  if (minScale) *minScale = brush.dynamics.pressureWidthMin;
+  if (maxScale) *maxScale = brush.dynamics.pressureWidthMax;
 }
 
 void ink_builder_set_snap_on_hold(InkBuilder* b, bool enabled) {
