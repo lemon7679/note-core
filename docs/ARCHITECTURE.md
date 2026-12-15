@@ -218,6 +218,7 @@ OpenGL ES 3.0으로 CPU 래스터라이저와 **같은 수식**을 계산합니�
 | `smoothing.pencil/touch` | 1€ 필터 (minCutoff, beta) — 스타일러스/손가락 별도 |
 | `smoothing.stabilizer` | 손떨림 보정 (당김줄 길이 또는 이동평균 창) |
 | `hookLength` | 갈고리로 간주할 최대 길이(뷰 pt) |
+| `liftTrim` / `liftWindow` / `liftThinning` | 펜을 떼는(대는) 순간의 처리. 필압이 획의 중앙값 × `liftTrim` 아래로 떨어진 끝 구간에서, 획이 가던 방향·곡률에서 벗어나는 꼬리는 원본 입력 기준으로 잘라 내고 획을 다시 만든다. 흐름을 이어 가는 부분은 남기되 필압을 따라 `liftThinning`까지 가늘어진다 (0 = 끔, 손가락·마우스는 제외) |
 | `snapOnHold`, `holdDuration`, `holdTolerance` | 그리고 멈추기 도형 (멈춤 시간, 허용 흔들림) |
 | `correction.strength` 외 | 글씨 보정 강도·항목(실시간 보정 / 곡선 다듬기 / 직선화 / 수평·수직 맞춤) |
 | `ShapeRecognizerOptions` | 도형 판정 허용 오차, 정형화 허용 오차 |

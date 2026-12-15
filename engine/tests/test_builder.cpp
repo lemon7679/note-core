@@ -49,10 +49,11 @@ TEST(builder_ballpoint_basic) {
   Stroke s = drawWith(brush, in);
   REQUIRE(s.points.size() > 20);
   for (const StrokePoint& p : s.points) {
-    CHECK(p.width >= brush.dynamics.width * 0.70f);
+    CHECK(p.width >= brush.dynamics.width * 0.30f);  // the end thins out
     CHECK(p.width <= brush.dynamics.width * 1.13f);
     CHECK_NEAR(p.alpha, 1.0, 1e-6);
   }
+  CHECK(s.points[s.points.size() / 2].width >= brush.dynamics.width * 0.70f);
   CHECK(distance(s.points.front().pos, in.front().pos) < 1.0f);
   CHECK(distance(s.points.back().pos, in.back().pos) < 1.0f);
   CHECK(!s.bounds.isEmpty());
@@ -200,9 +201,95 @@ TEST(builder_tapers) {
   float mid = s.points[s.points.size() / 2].width;
   CHECK(s.points.back().width < mid * 0.6f);
   CHECK(s.points.front().width < mid * 0.6f);
-  // Ballpoint: no tapers at all.
+  // Ballpoint: a round start and a short thinning end, the body untouched.
   Stroke b = drawWith(presets::ballpoint(), line({0, 0}, {150, 0}));
-  CHECK_NEAR(b.points.back().width, b.points[b.points.size() / 2].width, 0.05);
+  float bodyW = b.points[b.points.size() / 2].width;
+  CHECK_NEAR(b.points.front().width, bodyW, 0.05);
+  CHECK(b.points.back().width < bodyW * 0.7f);
+  for (const StrokePoint& p : b.points)
+    if (p.pos.x < 150.0f - 4.0f * presets::ballpoint().dynamics.width) CHECK_NEAR(p.width, bodyW, 0.05);
+}
+
+TEST(builder_trims_lift_off_trail) {
+  // The pen leaves the paper while already heading to the next letter: the
+  // pressure collapses over a few samples as the nib travels on.
+  auto in = line({0, 0}, {120, 0});
+  const double t = in.back().time;
+  const float ramp[] = {0.25f, 0.12f, 0.08f, 0.05f, 0.03f, 0.01f, 0.0f};
+  for (int k = 0; k < 7; ++k) {
+    InputPoint p = in.back();
+    p.pos = {120.0f + 1.0f * (k + 1), -1.5f * (k + 1)};
+    p.pressure = ramp[k];
+    p.time = t + (k + 1) / 240.0;
+    in.push_back(p);
+  }
+  Stroke s = drawWith(presets::ballpoint(), in);
+  CHECK(s.points.back().pos.x < 122.0f);
+  CHECK(s.points.back().pos.x > 118.0f);
+  CHECK(s.points.back().pos.y > -1.5f);
+  // The same on touch-down.
+  std::vector<InputPoint> head;
+  for (int k = 0; k < 5; ++k) {
+    InputPoint p;
+    p.pos = {2.5f - 0.5f * k, 9.0f - 1.8f * k};
+    p.pressure = 0.02f * k;
+    p.time = k / 240.0;
+    head.push_back(p);
+  }
+  for (InputPoint p : line({0, 0}, {120, 0})) {
+    p.time += 5 / 240.0;
+    head.push_back(p);
+  }
+  Stroke h = drawWith(presets::ballpoint(), head);
+  Brush untrimmed = presets::ballpoint();
+  untrimmed.dynamics.liftTrim = 0.0f;
+  CHECK(drawWith(untrimmed, head).points.front().pos.y > 8.0f);
+  CHECK(h.points.front().pos.y < 3.5f);  // (the 1€ filter trails the fast landing)
+  // Brush pen keeps its hairline.
+  Stroke bp = drawWith(presets::brushPen(), in);
+  CHECK(bp.points.back().pos.y < -9.0f);
+}
+
+TEST(builder_lift_trim_keeps_light_and_fading_strokes) {
+  // A light hand: evenly low pressure is not a lift-off.
+  Stroke light = drawWith(presets::ballpoint(), line({0, 0}, {120, 0}, 0.04f));
+  CHECK(light.points.back().pos.x > 119.0f);
+  CHECK(light.points.front().pos.x < 1.0f);
+  // A lift that keeps the stroke's course is kept (joins stay closed): it only thins.
+  auto in = line({0, 0}, {120, 0});
+  for (size_t i = in.size() - 6; i < in.size(); ++i) in[i].pressure = 0.02f * static_cast<float>(in.size() - 1 - i);
+  Stroke fade = drawWith(presets::ballpoint(), in);
+  CHECK(fade.points.back().pos.x > 119.0f);
+  CHECK(fade.points.back().width < fade.points[fade.points.size() / 2].width * 0.45f);
+  // So is one that follows the curve of a loop.
+  std::vector<InputPoint> loop;
+  for (int i = 0; i <= 120; ++i) {
+    InputPoint p;
+    float a = 2.0f * kPi * static_cast<float>(i) / 120.0f;
+    p.pos = {50.0f + 12.0f * std::cos(a), 50.0f + 12.0f * std::sin(a)};
+    p.pressure = i > 112 ? 0.04f * static_cast<float>(120 - i) : 0.35f;
+    p.time = i / 240.0;
+    loop.push_back(p);
+  }
+  Stroke ring = drawWith(presets::ballpoint(), loop);
+  CHECK(distance(ring.points.back().pos, loop.back().pos) < 1.0f);
+  // A stop before lifting loses nothing.
+  auto stop = line({0, 0}, {120, 0});
+  for (int k = 1; k <= 6; ++k) {
+    InputPoint p = stop.back();
+    p.pressure = 0.3f - 0.05f * k;
+    p.time += 1 / 240.0;
+    stop.push_back(p);
+  }
+  Stroke st = drawWith(presets::ballpoint(), stop);
+  CHECK(st.points.back().pos.x > 119.0f);
+  // Finger strokes carry no pressure and are never trimmed.
+  auto touch = line({0, 0}, {120, 0});
+  for (InputPoint& p : touch) {
+    p.pressure = -1.0f;
+    p.source = InputSource::Touch;
+  }
+  CHECK(drawWith(presets::ballpoint(), touch).points.back().pos.x > 119.0f);
 }
 
 TEST(builder_short_stroke_does_not_vanish) {

@@ -69,6 +69,12 @@ void StrokeBuilder::begin(const InputPoint& p, uint32_t seed) {
     brush_ = pendingBrush_;
     hasPendingBrush_ = false;
   }
+  start(p, seed != 0 ? seed
+                     : hash32(static_cast<uint32_t>(p.time * 1000.0),
+                              static_cast<uint32_t>(p.pos.x * 31.0f + p.pos.y * 17.0f)));
+}
+
+void StrokeBuilder::start(const InputPoint& p, uint32_t seed) {
   resetState();
   active_ = true;
   const BrushDynamics& dyn = brush_.dynamics;
@@ -78,9 +84,7 @@ void StrokeBuilder::begin(const InputPoint& p, uint32_t seed) {
   // curve while writing (GoodNotes-style), instead of a lagging average.
   if (dyn.correction.liveStabilization) liveSmoother_.reset(dyn.correction, unitsPerViewPoint(), dyn.width);
   startTime_ = lastInputTime_ = lastFilterTime_ = p.time;
-  seed_ = seed != 0 ? seed
-                    : hash32(static_cast<uint32_t>(p.time * 1000.0),
-                             static_cast<uint32_t>(p.pos.x * 31.0f + p.pos.y * 17.0f));
+  seed_ = seed;
 
   raw_.push_back({p, (p.flags & kInputPressureExpectsUpdate) != 0});
   Vec2 f = filter_.filter(p.pos, 0.0f, viewScale_);
@@ -134,6 +138,7 @@ void StrokeBuilder::addPoint(const InputPoint& in) {
     return;
   }
   processFiltered(f, p.time, idx);
+  if (replaying_) return;  // pen-up rebuild: nothing is shown, nothing can snap
   liveSmoother_.update(rawPos_, points_);
 
   predicted_.clear();  // stale; the platform sends a fresh prediction per event
@@ -254,11 +259,13 @@ float StrokeBuilder::taperFactor(size_t i) const {
   float f = 1.0f;
   float ls = startTaperLength();
   if (ls > 0.0f) f *= lerp(tp.minScale, 1.0f, easeOutQuad(aux_[i].dist / ls));
+  // The end taper and the lift-off thinning shape the same tip: the thinner wins.
+  float end = aux_[i].liftScale;
   if (endTaperLength_ > 0.0f) {
     float fromEnd = aux_.back().dist - aux_[i].dist;
-    f *= lerp(tp.minScale, 1.0f, easeOutQuad(fromEnd / endTaperLength_));
+    end = std::min(end, lerp(tp.minScale, 1.0f, easeOutQuad(fromEnd / endTaperLength_)));
   }
-  return f;
+  return f * end;
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +463,7 @@ void StrokeBuilder::end() {
   if (!active_) return;
   predicted_.clear();
   if (!snapped()) {
+    cutLiftTrails();
     scratchStab_.clear();
     stabilizer_.flush(scratchStab_);
     for (const StabilizedSample& s : scratchStab_) appendControl(s.pos, s.time, s.source);
@@ -472,6 +480,7 @@ void StrokeBuilder::end() {
       for (size_t i = 0; i < points_.size(); ++i) points_[i].pos = rawPos_[i];
       liveSmoother_.clear();
     }
+    thinLiftOff();
     removeHooks();
     applyCorrection();
     finalizeTapers();
@@ -485,6 +494,158 @@ void StrokeBuilder::cancel() {
   resetState();
   active_ = false;
   finished_ = false;
+}
+
+void StrokeBuilder::dropFront(size_t count) {
+  if (count == 0 || count >= points_.size()) return;
+  points_.erase(points_.begin(), points_.begin() + static_cast<long>(count));
+  rawPos_.erase(rawPos_.begin(), rawPos_.begin() + static_cast<long>(count));
+  aux_.erase(aux_.begin(), aux_.begin() + static_cast<long>(count));
+  const float d0 = aux_[0].dist;
+  for (Aux& a : aux_) a.dist -= d0;
+  aux_[0].dt = 0.0f;
+}
+
+namespace {
+/// `p` runs towards a stroke end whose last `low` points are the lift run.
+/// Returns how many points to keep: all of them while the run continues the
+/// course the stroke had before it (heading + curvature), otherwise up to
+/// where it swerves away.
+size_t liftKeepCount(const std::vector<Vec2>& p, size_t low, float lookBack, float minSeg) {
+  const size_t n = p.size();
+  if (low == 0 || low + 2 > n) return n;
+  const size_t base = n - low - 1;  // last point of the stroke's body
+  auto back = [&](size_t from) {
+    float acc = 0.0f;
+    size_t i = from;
+    while (i > 0 && acc < lookBack) {
+      acc += distance(p[i], p[i - 1]);
+      --i;
+    }
+    return acc >= 0.5f * lookBack ? i : from;
+  };
+  const size_t m1 = back(base);
+  if (m1 == base) return n;  // nothing to compare against
+  const float l1 = distance(p[m1], p[base]);
+  const Vec2 h1 = normalize(p[base] - p[m1], {0.0f, 0.0f});
+  if (lengthSq(h1) == 0.0f) return n;
+  float kappa = 0.0f;  // turning rate before the run, rad per unit
+  const size_t m2 = back(m1);
+  if (m2 != m1) {
+    const float l0 = distance(p[m2], p[m1]);
+    const Vec2 h0 = normalize(p[m1] - p[m2], h1);
+    kappa = std::atan2(cross(h0, h1), dot(h0, h1)) / std::max(0.5f * (l0 + l1), 1e-4f);
+  }
+  // On course = anywhere between going straight on and keeping the turn the
+  // stroke had (a corner just before the run must not read as a curve), with
+  // ~32 degrees of slack either side.
+  const float kSlack = 0.56f;
+  float s = 0.5f * l1;  // arc length from the middle of the h1 chord
+  size_t anchor = base;
+  for (size_t j = base + 1; j < n; ++j) {
+    const Vec2 d = p[j] - p[anchor];
+    const float len = length(d);
+    if (len < minSeg) continue;
+    const float rot = clamp(kappa * (s + 0.5f * len), -1.6f, 1.6f);
+    const float turn = std::atan2(cross(h1, d), dot(h1, d));
+    if (turn < std::min(rot, 0.0f) - kSlack || turn > std::max(rot, 0.0f) + kSlack) return anchor + 1;
+    s += len;
+    anchor = j;
+  }
+  return n;
+}
+}  // namespace
+
+float StrokeBuilder::liftThreshold() const {
+  // See BrushDynamics::liftTrim. Relative to the stroke's own pressure, so a
+  // light hand is left alone. 0 = no lift handling for this stroke.
+  const BrushDynamics& dyn = brush_.dynamics;
+  if (dyn.liftTrim <= 0.0f || raw_.size() < 6) return 0.0f;
+  std::vector<float> pr(raw_.size());
+  for (size_t i = 0; i < raw_.size(); ++i) {
+    const InputPoint& in = raw_[i].input;
+    if (in.source != InputSource::Pencil || !in.hasPressure()) return 0.0f;
+    pr[i] = clamp01(in.pressure);
+  }
+  return std::max(dyn.liftTrim * median(pr), 0.01f);
+}
+
+void StrokeBuilder::cutLiftTrails() {
+  // Works on the raw samples: the 1€ filter rounds a swerve into a gentle
+  // bend and smears it over the samples that follow. The stroke is then
+  // rebuilt from the samples that remain, so no trace of the trail is left in
+  // the filtered path either.
+  const float threshold = liftThreshold();
+  if (threshold <= 0.0f) return;
+  const size_t n = raw_.size();
+  std::vector<float> dist(n, 0.0f);
+  for (size_t i = 1; i < n; ++i) dist[i] = dist[i - 1] + distance(raw_[i - 1].input.pos, raw_[i].input.pos);
+  const float total = dist[n - 1];
+  if (total * viewScale_ < 8.0f) return;  // dots and tiny ticks stay whole
+
+  const float usual = threshold / brush_.dynamics.liftTrim;  // the median pressure
+  const double window = brush_.dynamics.liftWindow;
+  const float maxRun = 0.3f * total;  // per end: the body is never part of a lift
+  const float lookBack = 4.0f * unitsPerViewPoint();
+  const float minSeg = 1.5f * unitsPerViewPoint();  // long enough to ignore jitter
+
+  // Seen from one end (k = 0 is the tip): the lift run, extended back to where
+  // the pressure began to collapse — falling steadily from the stroke's usual
+  // level within a few samples. That is where a swerve is looked for; before
+  // it the pen was writing. Returns how many samples to drop at that end.
+  std::vector<Vec2> path(n);
+  auto trail = [&](bool atStart, float thr) -> size_t {
+    auto at = [&](size_t k) { return atStart ? k : n - 1 - k; };
+    auto pr = [&](size_t k) { return clamp01(raw_[at(k)].input.pressure); };
+    auto timeFromTip = [&](size_t k) { return std::fabs(raw_[at(k)].input.time - raw_[at(0)].input.time); };
+    auto distFromTip = [&](size_t k) { return atStart ? dist[at(k)] : total - dist[at(k)]; };
+    size_t run = 0;
+    while (run + 2 < n && pr(run) < thr && timeFromTip(run) <= window && distFromTip(run + 1) <= maxRun) ++run;
+    if (run == 0) return 0;
+    const double t0 = timeFromTip(run - 1);
+    while (run + 2 < n && pr(run) < 0.85f * usual && pr(run) >= pr(run - 1) - 0.01f &&
+           timeFromTip(run) - t0 <= 0.04 && distFromTip(run + 1) <= maxRun)
+      ++run;
+    for (size_t k = 0; k < n; ++k) path[n - 1 - k] = raw_[at(k)].input.pos;
+    return n - liftKeepCount(path, run, lookBack, minSeg);
+  };
+  const size_t dropEnd = trail(false, threshold);
+  // Touch-down is judged more cautiously: a pen usually lands where the stroke
+  // is meant to begin.
+  const size_t dropStart = trail(true, 0.5f * threshold);
+  if (dropEnd == 0 && dropStart == 0) return;
+  if (dropStart + dropEnd + 4 > n) return;
+
+  std::vector<RawSample> kept(raw_.begin() + static_cast<long>(dropStart), raw_.end() - static_cast<long>(dropEnd));
+  const uint32_t seed = seed_;
+  replaying_ = true;
+  start(kept.front().input, seed);
+  for (size_t i = 1; i < kept.size(); ++i) addPoint(kept[i].input);
+  replaying_ = false;
+  for (size_t i = 0; i < kept.size(); ++i) raw_[i].pressureAwaiting = kept[i].pressureAwaiting;
+  for (Aux& a : aux_) a.awaiting = raw_[a.input].pressureAwaiting;
+}
+
+void StrokeBuilder::thinLiftOff() {
+  // The lift that stays on course is kept so joins stay closed; it thins out
+  // with the falling pressure (never thickening again towards the tip). A pen
+  // that stops before lifting has all its low-pressure samples on one spot and
+  // keeps its round end.
+  const float threshold = liftThreshold();
+  const size_t n = points_.size();
+  if (threshold <= 0.0f || n < 4) return;
+  if (aux_.back().dist * viewScale_ < 8.0f) return;
+  auto pr = [&](size_t i) { return clamp01(raw_[aux_[i].input].input.pressure); };
+  const double tEnd = aux_[n - 1].time;
+  size_t first = n;
+  while (first > 2 && pr(first - 1) < threshold && tEnd - aux_[first - 1].time <= brush_.dynamics.liftWindow &&
+         aux_.back().dist - aux_[first - 2].dist <= 0.3f * aux_.back().dist)
+    --first;
+  float scale = 1.0f;
+  for (size_t i = first; i < n; ++i) {
+    scale = std::min(scale, lerp(brush_.dynamics.liftThinning, 1.0f, smoothstep(0.0f, 1.0f, pr(i) / threshold)));
+    aux_[i].liftScale = scale;
+  }
 }
 
 void StrokeBuilder::removeHooks() {
@@ -536,12 +697,7 @@ void StrokeBuilder::removeHooks() {
       for (size_t j = base; j > 0; --j) {
         Vec2 d = normalize(points_[j].pos - points_[j - 1].pos, heading);
         if (dot(d, heading) < kCos) {
-          points_.erase(points_.begin(), points_.begin() + static_cast<long>(j));
-          rawPos_.erase(rawPos_.begin(), rawPos_.begin() + static_cast<long>(j));
-          aux_.erase(aux_.begin(), aux_.begin() + static_cast<long>(j));
-          const float d0 = aux_[0].dist;
-          for (Aux& a : aux_) a.dist -= d0;
-          aux_[0].dt = 0.0f;
+          dropFront(j);
           break;
         }
       }

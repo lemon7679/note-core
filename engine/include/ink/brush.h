@@ -136,6 +136,22 @@ struct BrushDynamics {
   float hookLength = 1.6f;         ///< View points; tiny pen-up/down hooks are trimmed.
   float minWidth = 0.05f;          ///< Absolute floor (page units).
 
+  /// Lift-off handling. While the stylus lifts (or lands), its pressure ramps
+  /// through near-zero for a few milliseconds and the nib is often already
+  /// travelling to the next letter. The samples at either end whose pressure
+  /// stays below `liftTrim` x the stroke's median pressure form the "lift run"
+  /// (0 = off; touch-down uses half the threshold). At pen-up:
+  ///  * where the lift run swerves off the stroke's own course (its heading and
+  ///    curvature just before the run), it is a trail the writer never meant
+  ///    and is cut off;
+  ///  * what continues the stroke is kept, so joins stay closed, but at the
+  ///    end it thins with the falling pressure down to `liftThinning`, the way
+  ///    a pen leaves paper.
+  /// Only real stylus pressure is used; finger / mouse strokes are untouched.
+  float liftTrim = 0.0f;
+  float liftWindow = 0.10f;    ///< Seconds from either end the lift run may span.
+  float liftThinning = 0.40f;  ///< Width scale where the pressure reaches zero.
+
   // Draw-and-hold shape snapping (line / ellipse / triangle / rectangle).
   bool snapOnHold = true;
   float holdDuration = 0.55f;  ///< Seconds the pen must rest.

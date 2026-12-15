@@ -43,7 +43,7 @@ struct LiveGeometry {
 ///   ─► width / opacity (+ start taper) ─► control point
 ///   ─► live smoothing (글씨 보정: the trail behind the pen settles into the
 ///      corrected curve while the ink at the pen stays under it)
-/// At pen-up: stabilizer catch-up, hook removal, end taper (+ short-stroke
+/// At pen-up: stabilizer catch-up, lift-off trail trimming, hook removal, end taper (+ short-stroke
 /// protection) and, if the pen rested, shape snapping.
 ///
 /// Not thread-safe; drive it from the input thread and hand the stroke to the
@@ -134,6 +134,7 @@ class StrokeBuilder {
     double time = 0.0;
     uint32_t input = 0;  ///< Index into raw_.
     bool awaiting = false;
+    float liftScale = 1.0f;  ///< Lift-off thinning (set at pen-up).
   };
 
   void resetState();
@@ -146,6 +147,11 @@ class StrokeBuilder {
   void recomputeFrom(size_t i);
   float startTaperLength() const;
   float taperFactor(size_t i) const;
+  void start(const InputPoint& p, uint32_t seed);
+  void dropFront(size_t count);
+  float liftThreshold() const;
+  void cutLiftTrails();
+  void thinLiftOff();
   void removeHooks();
   void finalizeTapers();
   bool trySnap();
@@ -161,6 +167,7 @@ class StrokeBuilder {
 
   bool active_ = false;
   bool finished_ = false;
+  bool replaying_ = false;  ///< Rebuilding from the kept raw samples at pen-up.
   uint32_t seed_ = 0;
   double startTime_ = 0.0;
   double lastInputTime_ = 0.0;
